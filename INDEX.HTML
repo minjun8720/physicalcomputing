@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<title>Smart HVAC IoT Dashboard (ALL-IN-ONE)</title>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+<style>
+body {
+  font-family: 'Segoe UI';
+  background: #1e1e2f;
+  color: white;
+  text-align: center;
+}
+
+.container {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.card {
+  background: #2c2c3e;
+  padding: 20px;
+  margin: 15px;
+  border-radius: 15px;
+  width: 300px;
+}
+
+button {
+  padding: 10px;
+  margin: 5px;
+  border-radius: 8px;
+  border: none;
+  cursor: pointer;
+  opacity: 0.7;
+}
+
+button.active {
+  border: 2px solid yellow;
+  opacity: 1;
+}
+
+.cool { background: #00c3ff; }
+.heat { background: #ff5e57; }
+.off { background: gray; }
+
+input {
+  padding: 8px;
+  border-radius: 5px;
+  border: none;
+}
+
+.status-ok { color: #00ff9f; }
+.status-bad { color: #ff4d4d; }
+</style>
+</head>
+
+<body>
+
+<h1>🏫 스마트 냉난방 IoT 시스템 (ALL-IN-ONE)</h1>
+
+<div class="container">
+
+<div class="card">
+<h3>🧪 실행 모드</h3>
+<button onclick="setSimMode(true)">시뮬레이션</button>
+<button onclick="setSimMode(false)">실제</button>
+<p id="simStatus">현재: 🟢 실제 모드</p>
+</div>
+
+<div class="card">
+<h3>🌍 외부 온도</h3>
+<p id="outsideTemp">로딩 중...</p>
+</div>
+
+<div class="card">
+<h3>🏫 실내 온도</h3>
+<p id="insideTemp">로딩 중...</p>
+</div>
+
+<div class="card">
+<h3>⚙️ 현재 모드</h3>
+<p id="mode">대기 중</p>
+</div>
+
+<div class="card">
+<h3>🎯 목표 온도</h3>
+<input type="number" id="targetTemp" placeholder="예: 24">
+<button onclick="setTarget()">설정</button>
+</div>
+
+<div class="card">
+<h3>🔄 모드 설정</h3>
+<button id="autoBtn" onclick="setMode('auto')">자동</button>
+<button id="coolBtn" class="cool" onclick="setMode('cool')">냉방</button>
+<button id="heatBtn" class="heat" onclick="setMode('heat')">난방</button>
+<button id="offBtn" class="off" onclick="setMode('off')">OFF</button>
+</div>
+
+<div class="card">
+<h3>📡 ESP32 상태</h3>
+<p id="status">확인 중...</p>
+</div>
+
+<div class="card">
+<h3>⏰ 스케줄 설정</h3>
+<input type="time" id="startTime">
+<input type="time" id="endTime">
+<button onclick="setSchedule()">저장</button>
+</div>
+
+</div>
+
+<div style="width: 80%; margin: auto;">
+<canvas id="tempChart"></canvas>
+</div>
+
+<script>
+
+// ===================== 설정 =====================
+const ESP32_IP = "http://192.168.0.100";
+
+let targetTemp = 24;
+let mode = "auto";
+let schedule = { start: null, end: null };
+
+let isSimulation = false;
+let simIndex = 0;
+
+// 🇰🇷 하루 온도 데이터 (시뮬레이션)
+const koreaTemps = [
+  18,18,17,17,17,16,16,16,15,15,15,14,
+  14,14,13,13,13,12,12,12,12,12,13,14,
+  15,16,17,18,19,20,21,22,23,24,25,26,
+  27,28,29,30,31,32,33,33,34,34,35,35,
+  34,34,33,32,31,30,29,28,27,26,25,24,
+  23,22,21,20,19,18,17,17,16,16,15,15,
+  15,14,14,14,13,13,13,12,12,12,12,12
+];
+
+// ===================== 그래프 =====================
+const ctx = document.getElementById('tempChart').getContext('2d');
+const chart = new Chart(ctx, {
+  type: 'line',
+  data: {
+    labels: [],
+    datasets: [{
+      label: '실내 온도',
+      data: [],
+      borderColor: '#00c3ff'
+    }]
+  }
+});
+
+// ===================== 모드 전환 =====================
+function setSimMode(flag) {
+  isSimulation = flag;
+  document.getElementById("simStatus").innerText =
+    flag ? "현재: 🟡 시뮬레이션 모드" : "현재: 🟢 실제 모드";
+}
+
+// ===================== 외부 온도 =====================
+async function getWeather() {
+
+  if (isSimulation) {
+    const temp = koreaTemps[simIndex];
+    document.getElementById("outsideTemp").innerText = temp + "°C";
+    autoControl(temp);
+    return;
+  }
+
+  try {
+    const apiKey = "YOUR_API_KEY";
+    const res = await fetch(`https://api.openweathermap.org/data/2.5/weather?q=Seoul&appid=${apiKey}&units=metric`);
+    const data = await res.json();
+
+    const temp = data.main.temp;
+    document.getElementById("outsideTemp").innerText = temp + "°C";
+
+    autoControl(temp);
+  } catch {
+    document.getElementById("outsideTemp").innerText = "⚠️ 오류";
+  }
+}
+
+// ===================== 실내 온도 =====================
+async function getInsideTemp() {
+
+  if (isSimulation) {
+    const outside = koreaTemps[simIndex];
+    const inside = outside - 2 + Math.random() * 2;
+
+    document.getElementById("insideTemp").innerText = inside.toFixed(1) + "°C";
+    updateChart(inside);
+
+    simIndex++;
+    if (simIndex >= koreaTemps.length) simIndex = 0;
+
+    return;
+  }
+
+  try {
+    const res = await fetch(`${ESP32_IP}/temp`);
+    const data = await res.json();
+
+    const temp = data.temp;
+    document.getElementById("insideTemp").innerText = temp + "°C";
+
+    updateChart(temp);
+  } catch {
+    document.getElementById("insideTemp").innerText = "⚠️ 연결 실패";
+  }
+}
+
+// ===================== 자동 제어 =====================
+function autoControl(outTemp) {
+  if (mode !== "auto") return;
+
+  const now = new Date();
+  const currentTime = now.toTimeString().slice(0,5);
+
+  if (schedule.start && schedule.end) {
+    if (currentTime < schedule.start || currentTime > schedule.end) {
+      sendCommand("off");
+      return;
+    }
+  }
+
+  let newMode = "off";
+
+  if (outTemp > targetTemp + 2) newMode = "cool";
+  else if (outTemp < targetTemp - 2) newMode = "heat";
+
+  document.getElementById("mode").innerText = newMode;
+  highlightButton(newMode);
+
+  sendCommand(newMode);
+}
+
+// ===================== ESP32 제어 =====================
+async function sendCommand(cmd) {
+
+  if (isSimulation) {
+    console.log("SIM:", cmd);
+    return;
+  }
+
+  try {
+    await fetch(`${ESP32_IP}/control?mode=${cmd}`);
+  } catch {
+    alert("ESP32 연결 실패");
+  }
+}
+
+// ===================== 목표 온도 =====================
+function setTarget() {
+  targetTemp = Number(document.getElementById("targetTemp").value);
+  alert("목표 온도 설정 완료");
+}
+
+// ===================== 모드 =====================
+function setMode(m) {
+  mode = m;
+  sendCommand(m);
+  highlightButton(m);
+}
+
+// ===================== 버튼 강조 =====================
+function highlightButton(m) {
+  document.querySelectorAll("button").forEach(b => b.classList.remove("active"));
+
+  if (m === "auto") document.getElementById("autoBtn").classList.add("active");
+  if (m === "cool") document.getElementById("coolBtn").classList.add("active");
+  if (m === "heat") document.getElementById("heatBtn").classList.add("active");
+  if (m === "off") document.getElementById("offBtn").classList.add("active");
+}
+
+// ===================== 그래프 =====================
+function updateChart(temp) {
+  chart.data.labels.push(new Date().toLocaleTimeString());
+  chart.data.datasets[0].data.push(temp);
+
+  if (chart.data.labels.length > 10) {
+    chart.data.labels.shift();
+    chart.data.datasets[0].data.shift();
+  }
+
+  chart.update();
+}
+
+// ===================== 스케줄 =====================
+function setSchedule() {
+  schedule.start = document.getElementById("startTime").value;
+  schedule.end = document.getElementById("endTime").value;
+  alert("스케줄 저장됨");
+}
+
+// ===================== 상태 체크 =====================
+async function checkStatus() {
+
+  if (isSimulation) {
+    document.getElementById("status").innerHTML =
+      "<span class='status-ok'>🟡 시뮬레이션</span>";
+    return;
+  }
+
+  try {
+    await fetch(`${ESP32_IP}/ping`);
+    document.getElementById("status").innerHTML =
+      "<span class='status-ok'>🟢 온라인</span>";
+  } catch {
+    document.getElementById("status").innerHTML =
+      "<span class='status-bad'>🔴 오프라인</span>";
+  }
+}
+
+// ===================== 반복 실행 =====================
+setInterval(() => {
+  getWeather();
+  getInsideTemp();
+  checkStatus();
+}, 5000);
+
+</script>
+
+</body>
+</html>
